@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BIKE_UNITS, RUN_UNITS, LIMITS, MILE, clamp, estimate, formatIntensity, initialState, nextIntensity, parseGraphIntensity, restore, thresholdIntensity } from '../lib/model';
 import { Field, Icon, Settings } from './Controls';
 import Plot from './Plot';
+import FuelPanel from './FuelPanel';
 
 const KEY = 'endurance-energy-lab.v1';
 const round = (n, digits=0) => n.toLocaleString('en',{maximumFractionDigits:digits,minimumFractionDigits:digits});
@@ -119,6 +120,7 @@ export default function Page() {
       <section className="session panel"><div className="session-text"><span className="metric-name"><Icon name="clock"/><h2>Session total</h2></span>
        <p>{round(data.minutes,1).replace(/\.0$/,'')} min{run?' · '+round(data.minutes*intensity/60/(['paceMi','mph'].includes(p.unit)?MILE:1),2)+' '+(['paceMi','mph'].includes(p.unit)?'mi':'km'):''} · {view(intensity)} {unit}</p></div>
        <div className="total"><strong>{round(data.total)}</strong> kcal</div></section>
+      <FuelPanel sport={sport} profile={p} weight={weight} onSelect={select}/>
       {pinned && <section className="comparison panel"><header><h2>Pinned comparison</h2><button onClick={()=>changePin(null)}>Clear pin</button></header>
         <table><thead><tr><th>Intensity</th><th>VO₂max</th><th>kcal/h</th><th>Session kcal</th></tr></thead><tbody>{[[pin,pinned,'Pinned'],[intensity,data,'Current']].map(([v,d,label])=>
         <tr key={label}><th>{view(v)} {unit} <small>{label}</small></th><td>{round(d.percent,1)}%</td><td>{round(d.kcalHour)}</td><td>{round(d.total)}</td></tr>)}</tbody></table></section>}

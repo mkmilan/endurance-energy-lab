@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { estimate, initialState, thresholdIntensity } from '../lib/model.js';
+import { oxidation, parseCalibration, interpolate, estimateFuel, FUEL_ENERGY } from '../lib/fuel.js';
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} vs ${b}`);
+const s=initialState(), manual={mode:'manual',rer:.85};
+test('Frayn reference calculation: 3 L/min, RER .85, 90 min',()=>{const r=oxidation(3,.85,90);near(r.vco2,2.55);near(r.carbHour,118.35);near(r.fatHour,45.09);near(r.carbTotal,177.525);near(r.fatTotal,67.635);near(r.carbPercent+r.fatPercent,100);near(r.carbPercent,100*118.35*FUEL_ENERGY.carb/(118.35*FUEL_ENERGY.carb+45.09*FUEL_ENERGY.fat));});
+test('pure carbohydrate endpoint and rounded low endpoint',()=>{const a=oxidation(3,1,60),b=oxidation(3,.70,60);near(a.fatHour,0);near(a.carbPercent,100);near(b.carbHour,0);near(b.fatPercent,100);assert.ok(b.roundedEndpoint);});
+test('invalid gas and duration never produce plausible numbers',()=>{for(const r of [.69,1.001,NaN,Infinity,-1])assert.equal(oxidation(3,r,60).available,false);for(const [v,t] of [[0,60],[3,0],[-1,60],[3,NaN]])assert.equal(oxidation(v,.85,t).available,false);});
+test('constant oxygen, increasing RER raises carbohydrate and reduces fat',()=>{let prev=oxidation(3,.71,60);for(let i=72;i<=100;i++){const r=oxidation(3,i/100,60);assert.ok(r.carbHour>=prev.carbHour&&r.fatHour<=prev.fatHour);prev=r;}});
+test('lab stages sort and interpolate RER and optional VO2',()=>{const {points}=parseCalibration('12,0.90,3\n8,0.80,2','run');assert.deepEqual(points.map(p=>p.x),[8,12]);const mid=interpolate(points,10);near(mid.rer,.85);near(mid.vo2,2.5);assert.equal(mid.exact,false);assert.equal(interpolate(points,8).exact,true);assert.equal(interpolate(points,7),null);assert.equal(interpolate(points,13),null);});
+test('one stage permits exact workload only',()=>{const {points}=parseCalibration('10,.85','run');assert.equal(interpolate(points,10).exact,true);assert.equal(interpolate(points,10.01),null);});
+test('reject malformed rows, duplicates, mixed VO2, invalid RER, wrong workload, blank values',()=>{for(const text of ['','100,0.85','8,.80\n8,.85','8,.80,2\n10,.85','8,1.03','8,.69','8,','8,.85,','8,.85,0','8,.85,100','8,.85,2,4','NaN,.85','8,0,85','8,Infinity'])assert.ok(parseCalibration(text,'run').error,text);});
+test('manual and example modes use original modeled oxygen without changing model',()=>{const before=structuredClone(s),original=estimate('run',s.run,s.weight);const r=estimateFuel('run',s.run,s.weight,manual);near(r.vo2,original.absolute);near(r.legacyKcalHour,913.5);near(r.legacyTotal,913.5);assert.equal(r.vo2Source,'Modeled oxygen demand');assert.deepEqual(s,before);assert.ok(estimateFuel('run',s.run,s.weight,{mode:'example'}).available);});
+test('measured VO2 affects fuel only, not original kcal',()=>{const lab={mode:'lab',...parseCalibration('8,.80,2\n12,.90,2.8','run')};const r=estimateFuel('run',s.run,70,lab,10);near(r.vo2,2.4);near(r.rer,.85);near(r.legacyKcalHour,estimate('run',s.run,70,10).kcalHour);assert.equal(r.source,'Interpolated stage RER');assert.equal(r.vo2Source,'Interpolated stage VO₂');assert.equal(estimateFuel('run',s.run,70,lab,7).available,false);});
+test('RER-only calibration uses modeled oxygen',()=>{const lab={mode:'lab',...parseCalibration('8,.80\n12,.90','run')};const r=estimateFuel('run',s.run,70,lab,10);near(r.vo2,estimate('run',s.run,70,10).absolute);near(r.rer,.85);});
+test('session duration and distance scale totals, not hourly values',()=>{const a=estimateFuel('run',s.run,70,manual),b=estimateFuel('run',{...s.run,minutes:120},70,manual),c=estimateFuel('run',{...s.run,sessionMode:'distance',distanceKm:10},70,manual);near(b.carbHour,a.carbHour);near(b.carbTotal,a.carbTotal*2);near(c.minutes,50);near(c.fatTotal,c.fatHour*50/60);});
+test('cycling fuel at fixed RER and watts is independent of weight if in domain',()=>{const a=estimateFuel('bike',s.bike,70,manual),b=estimateFuel('bike',s.bike,80,manual);near(a.carbHour,b.carbHour);near(a.fatHour,b.fatHour);near(a.legacyKcalHour,720000/(4184*.22));});
+test('LT2 and supra-maximal demand are withheld, not 100% carbs',()=>{for(const sport of ['run','bike']){const p=s[sport],lt2=thresholdIntensity(sport,p,70,p.lt2);assert.equal(estimateFuel(sport,p,70,manual,lt2).available,false);assert.equal(estimateFuel(sport,p,70,manual,sport==='run'?25:550).available,false);assert.ok(estimateFuel(sport,p,70,manual,lt2-.01).available);}});
+test('misordered thresholds and excessive measured VO2 withheld',()=>{assert.equal(estimateFuel('run',{...s.run,lt1:{mode:'percent',value:90}},70,manual).available,false);const lab={mode:'lab',...parseCalibration('12,.85,5','run')};assert.equal(estimateFuel('run',s.run,70,lab).available,false);});
+test('LT1 is not used as a metabolic calibration parameter',()=>{const a=estimateFuel('run',s.run,70,{mode:'example'}),b=estimateFuel('run',{...s.run,lt1:{mode:'percent',value:55}},70,{mode:'example'});near(a.carbHour,b.carbHour);near(a.fatHour,b.fatHour);});
+test('scan both sports: valid fuel rates finite/nonnegative and proportions sum to 100',()=>{for(const sport of ['run','bike']){const p=s[sport],[lo,hi]=sport==='run'?[5,25]:[50,550];for(let i=0;i<=1000;i++){const r=estimateFuel(sport,p,70,{mode:'example'},lo+(hi-lo)*i/1000);if(r.available){for(const k of ['carbHour','fatHour','carbTotal','fatTotal','fuelKcalHour','carbPercent','fatPercent'])assert.ok(Number.isFinite(r[k])&&r[k]>=0);near(r.carbPercent+r.fatPercent,100);}}}});
+
+test('changing RER, calibration and fuel mode leaves all legacy estimates and thresholds identical',()=>{
+ for(const sport of ['run','bike']){
+  const p=s[sport], before=structuredClone(p), w=s.weight, baseline=estimate(sport,p,w), thresholds=['lt1','lt2'].map(k=>thresholdIntensity(sport,p,w,p[k]));
+  for(const config of [{mode:'example'},{mode:'manual',rer:.70},{mode:'manual',rer:1},{mode:'lab',...parseCalibration(sport==='run'?'8,.8,2\n12,.9,3':'100,.8,1.5\n200,.9,2.4',sport)}]){
+   estimateFuel(sport,p,w,config);assert.deepEqual(estimate(sport,p,w),baseline);assert.deepEqual(['lt1','lt2'].map(k=>thresholdIntensity(sport,p,w,p[k])),thresholds);assert.deepEqual(p,before);
+  }
+ }
+});
